@@ -639,10 +639,11 @@ namespace Romm
 			Utils::FileSystem::createDirectory(layout.saveDir);
 			std::string part = layout.saveDir + "/." + layout.saveStem + ".romm-save";
 			HttpResult d = client.download(s.save.downloadPath, part, nullptr, nullptr);
-			if (!d.ok() || !RommSaveLayout::placeSave(layout, part, s.save.shape, s.save.fileName))
+			std::string why;
+			if (!d.ok() || !RommSaveLayout::placeSave(layout, part, s.save.shape, s.save.fileName, &why))
 			{
 				Utils::FileSystem::removeFile(part);
-				error = "save not downloaded: " + errorDetail(d);
+				error = !d.ok() ? "save not downloaded: " + errorDetail(d) : "save not written: " + (why.empty() ? std::string("see the log") : why);
 				return false;
 			}
 			Utils::FileSystem::removeFile(part);
@@ -1016,7 +1017,7 @@ namespace Romm
 		{
 			if (unit.empty())
 				LOG(LogInfo) << "RomM: no save or state of " << job.path << " found (" << job.layout.emulator << "/" << job.layout.core << ", "
-					<< (job.layout.saveIsFolder ? Utils::FileSystem::combine(job.layout.saveDir, job.layout.saveStem) : job.layout.saveDir)
+					<< (job.layout.sigil.valid() ? job.layout.sigil.root : job.layout.saveIsFolder ? Utils::FileSystem::combine(job.layout.saveDir, job.layout.saveStem) : job.layout.saveDir)
 					<< (job.layout.saveExtras.empty() ? "" : ", " + job.layout.saveExtras[0].second) << ")";
 			else
 				LOG(LogInfo) << "RomM: save of " << job.path << " unchanged, not sent";

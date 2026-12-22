@@ -3,6 +3,7 @@
 #include "romm/RommConfig.h"
 #include "romm/RommSaveLayout.h"
 #include "Log.h"
+#include "SystemConf.h"
 #include "utils/FileSystemUtil.h"
 #include "utils/StringUtil.h"
 #include "utils/md5.h"
@@ -186,9 +187,7 @@ namespace Romm
 					return t;
 			}
 
-			if (layout == "flycast")
-				root = Utils::FileSystem::combine(biosPath(), "dc");
-			else if (layout == "pcsx2")
+			if (layout == "pcsx2")
 				root = Utils::FileSystem::combine(biosPath(), "pcsx2/memcards");
 		}
 		else if (emulator == "rpcs3" && platform->second == "ps3")
@@ -241,6 +240,28 @@ namespace Romm
 			layout = emulator == "xenia-edge" ? "xenia_edge" : "xenia_canary";
 			root = Utils::FileSystem::combine(savesPath, "xbox360");
 			t.folders["content"] = root; // content_root
+
+			// The profile signed in at boot (batocera-launch leaves slot 0 to the config)
+			std::string bottles = Utils::FileSystem::getParent(configsPath()) + "/wine-bottles/xbox360";
+			std::string config = emulator == "xenia-edge" ? configsPath() + "/Xenia/xenia-edge.config.toml" :
+				core == "xenia-canary" ? bottles + "/xenia-canary/xenia-canary.config.toml" : bottles + "/xenia/xenia.config.toml";
+
+			std::ifstream file(config);
+			std::string line;
+			while (std::getline(file, line))
+			{
+				line = Utils::String::trim(line);
+				if (!Utils::String::startsWith(line, "logged_profile_slot_0_xuid"))
+					continue;
+
+				size_t eq = line.find('=');
+				std::string value = eq == std::string::npos ? "" : Utils::String::trim(line.substr(eq + 1));
+				value = Utils::String::trim(value.substr(0, value.find('#')));
+				value = Utils::String::toUpper(Utils::String::replace(Utils::String::replace(value, "\"", ""), "'", ""));
+				if (value.size() == 16)
+					t.profile = value;
+				break;
+			}
 		}
 		else if (platform->second == "switch" && (Utils::String::startsWith(emulator, "eden") || Utils::String::startsWith(emulator, "citron")))
 		{
@@ -281,6 +302,31 @@ namespace Romm
 		t.romPath = romPath;
 		t.ids = ids;
 		t.options = rowOptions(layout, t.platform, settingsFile);
+
+		// Values batocera-launch sets at every launch, before which the emulator's own file may not exist
+		auto force = [&t](const std::string& key, const std::string& value)
+		{
+			auto it = std::find_if(t.options.begin(), t.options.end(), [&key](const std::pair<std::string, std::string>& o) { return o.first == key; });
+			if (it != t.options.end())
+				it->second = value;
+			else
+				t.options.push_back(std::make_pair(key, value));
+		};
+
+		if (layout == "flycast") // cores/flycast.py: per game VMUs in the save folder
+			force("reicast_per_content_vmus", "All VMUs");
+		else if (layout == "flycast_standalone") // flycast_per_game_vmu, off by default
+		{
+			std::string game = system + "[\"" + Utils::String::replace(Utils::String::replace(Utils::FileSystem::getFileName(romPath), "=", ""), "#", "") + "\"]";
+			std::string value;
+			for (auto& scope : { game, system, std::string("global") })
+				if (value.empty() || value == "auto")
+					value = SystemConf::getInstance()->get(scope + ".flycast_per_game_vmu");
+
+			value = Utils::String::toLower(value);
+			force("PerGameVmu", value == "1" || value == "true" || value == "yes" || value == "on" ? "yes" : "no");
+		}
+
 		return t;
 #endif
 	}
@@ -506,9 +552,12 @@ namespace Romm
 		return std::vector<std::string>(listing.cbegin(), listing.cend());
 	}
 
-	// The emulator's first user, when several exist
-	static const char* defaultProfile(const std::string& layout)
+	// The emulator's signed-in or first user, when several exist
+	static const char* defaultProfile(const SigilTarget& target)
 	{
+		if (!target.profile.empty()) return target.profile.c_str();
+
+		const std::string& layout = target.layout;
 		if (layout == "rpcs3") return "00000001";
 		if (layout == "cemu") return "80000001";
 		if (layout == "vita3k") return "00";
@@ -703,11 +752,11 @@ namespace Romm
 
 		sigil_sync_result* result = nullptr;
 		int rc = sigil_collect(&r.req, &result);
-		if (rc == SIGIL_ERR_AMBIGUOUS && defaultProfile(target.layout) != nullptr)
+		if (rc == SIGIL_ERR_AMBIGUOUS && defaultProfile(target) != nullptr)
 		{
 			sigil_sync_result_free(result);
 			result = nullptr;
-			r.req.save.profile = defaultProfile(target.layout);
+			r.req.save.profile = defaultProfile(target);
 			rc = sigil_collect(&r.req, &result);
 		}
 
@@ -808,11 +857,11 @@ namespace Romm
 		r.req.remove = removeMember;
 		r.req.write_ctx = (void*)&target;
 		int rc = sigil_restore(&r.req, (const uint8_t*)unit.data(), unit.size(), result);
-		if (rc == SIGIL_ERR_AMBIGUOUS && defaultProfile(target.layout) != nullptr)
+		if (rc == SIGIL_ERR_AMBIGUOUS && defaultProfile(target) != nullptr)
 		{
 			sigil_sync_result_free(*result);
 			*result = nullptr;
-			r.req.save.profile = defaultProfile(target.layout);
+			r.req.save.profile = defaultProfile(target);
 			rc = sigil_restore(&r.req, (const uint8_t*)unit.data(), unit.size(), result);
 		}
 		return rc;
@@ -831,6 +880,15 @@ namespace Romm
 		{
 			Utils::FileSystem::createDirectory(home + "/00000001");
 			writeBinaryFile(home + "/00000001/localusername", "User");
+		}
+
+		// Cemu not run here yet: an account 80000001 to restore into. Cemu finds it incomplete and
+		// writes its default account 80000001 over it (Account::RefreshAccounts), keeping the save
+		std::string accounts = absolutePath(target, "mlc01/usr/save/system/act");
+		if (target.layout == "cemu" && Utils::FileSystem::getDirContent(accounts).empty())
+		{
+			Utils::FileSystem::createDirectory(accounts + "/80000001");
+			writeBinaryFile(accounts + "/80000001/account.dat", "AccountInstance_20120705\nPersistentId=80000001\n");
 		}
 
 		Request r;
@@ -855,9 +913,28 @@ namespace Romm
 			}
 		}
 
+		// A shared volume this game's state hasn't seen as it is (not synced here yet, or a conflict):
+		// it's read now, other games' saves on it are kept as they are
+		if (rc == SIGIL_ERR_UNCOLLECTED)
+		{
+			SigilUnit seen = collect(target);
+			if (seen.ok && !seen.state.empty())
+			{
+				sigil_sync_result_free(result);
+				result = nullptr;
+
+				SigilTarget again = target;
+				again.sessionState = seen.state;
+				Request fresh;
+				rc = restoreOnce(again, unit, fresh, &result);
+			}
+		}
+
 		if (rc != SIGIL_OK)
 		{
 			error = failure(rc, result);
+			if (rc == SIGIL_ERR_NO_TARGET && target.layout.find("xenia") == 0)
+				error += " (no Xenia profile yet: start the game once to create one)";
 			sigil_sync_result_free(result);
 			return false;
 		}

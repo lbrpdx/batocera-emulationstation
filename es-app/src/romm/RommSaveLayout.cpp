@@ -661,18 +661,20 @@ namespace Romm
 		return !name.empty() && name[0] != '/' && name.find("..") == std::string::npos && name.find('\\') == std::string::npos;
 	}
 
-	bool RommSaveLayout::placeSave(const SaveLayout& layout, const std::string& downloaded, const std::string& shape, const std::string& serverFileName)
+	bool RommSaveLayout::placeSave(const SaveLayout& layout, const std::string& downloaded, const std::string& shape, const std::string& serverFileName, std::string* error)
 	{
 		if (!layout.hasSave())
 			return false;
 
 		if (layout.sigil.valid())
 		{
-			std::string error;
-			if (RommSigil::restore(layout.sigil, readBinaryFile(downloaded), error))
+			std::string why;
+			if (RommSigil::restore(layout.sigil, readBinaryFile(downloaded), why))
 				return true;
 
-			LOG(LogError) << "RomM: save of " << layout.sigil.romPath << " not written (" << layout.sigil.layout << "): " << error;
+			LOG(LogError) << "RomM: save of " << layout.sigil.romPath << " not written (" << layout.sigil.layout << "): " << why;
+			if (error != nullptr)
+				*error = why;
 			return false;
 		}
 
