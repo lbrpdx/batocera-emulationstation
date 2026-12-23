@@ -241,27 +241,33 @@ namespace Romm
 			root = Utils::FileSystem::combine(savesPath, "xbox360");
 			t.folders["content"] = root; // content_root
 
-			// The profile signed in at boot (batocera-launch leaves slot 0 to the config)
+			// The profile signed in at boot: the first slot holding one (all zeros: none)
 			std::string bottles = Utils::FileSystem::getParent(configsPath()) + "/wine-bottles/xbox360";
 			std::string config = emulator == "xenia-edge" ? configsPath() + "/Xenia/xenia-edge.config.toml" :
 				core == "xenia-canary" ? bottles + "/xenia-canary/xenia-canary.config.toml" : bottles + "/xenia/xenia.config.toml";
 
+			std::map<int, std::string> slots;
 			std::ifstream file(config);
 			std::string line;
 			while (std::getline(file, line))
 			{
 				line = Utils::String::trim(line);
-				if (!Utils::String::startsWith(line, "logged_profile_slot_0_xuid"))
+				if (!Utils::String::startsWith(line, "logged_profile_slot_") || line.size() < 21 || line[20] < '0' || line[20] > '3')
 					continue;
 
 				size_t eq = line.find('=');
-				std::string value = eq == std::string::npos ? "" : Utils::String::trim(line.substr(eq + 1));
+				if (eq == std::string::npos || Utils::String::trim(line.substr(0, eq)) != "logged_profile_slot_" + std::string(1, line[20]) + "_xuid")
+					continue;
+
+				std::string value = Utils::String::trim(line.substr(eq + 1));
 				value = Utils::String::trim(value.substr(0, value.find('#')));
 				value = Utils::String::toUpper(Utils::String::replace(Utils::String::replace(value, "\"", ""), "'", ""));
-				if (value.size() == 16)
-					t.profile = value;
-				break;
+				if (value.size() == 16 && value != "0000000000000000")
+					slots[line[20] - '0'] = value;
 			}
+
+			if (!slots.empty())
+				t.profile = slots.cbegin()->second;
 		}
 		else if (platform->second == "switch" && (Utils::String::startsWith(emulator, "eden") || Utils::String::startsWith(emulator, "citron")))
 		{
@@ -687,7 +693,7 @@ namespace Romm
 			r.claimedPtrs.push_back(name.c_str());
 
 		memset(&r.req, 0, sizeof(r.req));
-		r.req.struct_version = SIGIL_SYNC_REQUEST_V1;
+		r.req.struct_version = SIGIL_SYNC_REQUEST_V5;
 		r.req.save.struct_version = SIGIL_SAVE_REQUEST_V1;
 		r.req.save.layout = target.layout.c_str();
 		r.req.save.platform = target.platform.c_str();
@@ -703,11 +709,11 @@ namespace Romm
 		r.req.save.root_path = target.root.c_str();
 		r.req.game_ids = r.ids.empty() ? nullptr : r.ids.data();
 		r.req.game_id_count = r.ids.size();
-		r.req.mode = SIGIL_SYNC_UNMANAGED;
 		r.req.state = r.state.empty() ? nullptr : (const uint8_t*)r.state.data();
 		r.req.state_len = r.state.size();
 		r.req.claimed = r.claimedPtrs.empty() ? nullptr : r.claimedPtrs.data();
 		r.req.claimed_count = r.claimedPtrs.size();
+		r.req.unit_name = target.unitName.empty() ? nullptr : target.unitName.c_str();
 	}
 
 	static std::vector<std::string> unitFiles(const SigilTarget& target, Request& r)

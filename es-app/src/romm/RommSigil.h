@@ -20,6 +20,7 @@ namespace Romm
 		std::string titleId; // RomM's, for discs sigil can't read
 		std::string sessionState; // collect against this state instead of the kept one
 		std::string profile; // the user the emulator signs in, when several exist
+		std::string unitName; // restore: the file name RomM stored the unit under
 
 		bool valid() const { return !layout.empty(); }
 	};

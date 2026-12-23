@@ -71,6 +71,8 @@ namespace Romm
 
 		// content: RomM's hash of the save rather than sigil's identity
 		std::string fingerprint(bool content = false) const;
+		std::string savePrint() const; // the save alone
+
 	};
 
 	// Binary safe; writes go through a .tmp file
